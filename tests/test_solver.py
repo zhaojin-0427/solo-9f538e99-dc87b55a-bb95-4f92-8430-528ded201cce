@@ -293,3 +293,158 @@ def test_cell_provenance_sources():
     src2 = {(c["left"], c["right"]): c["source"] for c in res2["cells"]}
     assert src2[("X", "A")] == "default"
     assert_preserves(mat2, res2)
+
+
+# ---------------------------------------------------------------------------
+# Draft groupings (soft hints) — the ignored-hint fix
+# ---------------------------------------------------------------------------
+
+# A 3x4 matrix whose optimum (5 rules+exceptions, 4 groups total) has several
+# distinct tied groupings, so the third tie-break actually has work to do.
+TIED_MATRIX = """, R0 R1 R2 R3
+L0 -2 2 0 2
+L1 -1 0 0 0
+L2 0 0 2 2
+"""
+
+
+def _blocks(mat, res, side):
+    key = "groups_left" if side == "left" else "groups_right"
+    names = mat["left"] if side == "left" else mat["right"]
+    return tuple(sorted(
+        frozenset(names.index(n) for n in g["members"]) for g in res[key]
+    ))
+
+
+def test_draft_steers_tied_optimum_to_hinted_grouping():
+    mat = m(TIED_MATRIX)
+    base = solve(mat)
+    draft_l = [[0, 1], [2]]
+    draft_r = [[0, 1], [2, 3]]
+    res = solve(mat, left_draft=draft_l, right_draft=draft_r)
+    assert_preserves(mat, res)
+    assert_minimal(mat, res)
+    # Same first two objectives as the draft-free winner.
+    assert res["cost"] == base["cost"]
+    assert (len(res["groups_left"]) + len(res["groups_right"])
+            == len(base["groups_left"]) + len(base["groups_right"]))
+    # ... but the grouping now follows the supplied draft exactly.
+    assert _blocks(mat, res, "left") == tuple(sorted(frozenset(b) for b in draft_l))
+    assert _blocks(mat, res, "right") == tuple(sorted(frozenset(b) for b in draft_r))
+    assert res["draft_moves_total"] == 0
+    assert res["draft_used"] is True
+
+
+def test_draft_group_numbers_are_renumberable():
+    # Same partitions as above, with the group slots shuffled: a pure
+    # renumbering must cost zero moves and yield the same actual grouping.
+    mat = m(TIED_MATRIX)
+    res = solve(mat, left_draft=[[2], [0, 1]], right_draft=[[2, 3], [0, 1]])
+    assert res["draft_moves_left"] == 0
+    assert res["draft_moves_right"] == 0
+    # The partition matches the draft; output order is independently sorted
+    # (smallest member first), so compare as sets of blocks.
+    assert set(_blocks(mat, res, "left")) == {frozenset({2}), frozenset({0, 1})}
+    assert set(_blocks(mat, res, "right")) == {frozenset({2, 3}), frozenset({0, 1})}
+
+
+def test_draft_never_overrides_count_or_group_objectives():
+    # A close-to-draft but heavier grouping must lose: rule 1 (total count)
+    # and rule 2 (group count) both dominate the hint distance.
+    mat = m(TIED_MATRIX)
+    base = solve(mat)
+    res = solve(mat, left_draft=[[0], [1], [2]], right_draft=[[0], [1], [2, 3]])
+    assert res["cost"] == base["cost"]
+    assert (len(res["groups_left"]) + len(res["groups_right"])
+            == len(base["groups_left"]) + len(base["groups_right"]))
+    assert_minimal(mat, res)
+
+    # All-zero 4x4 collapses to one group per side no matter how the draft
+    # splits the glyphs, because fewer groups wins the second tie-break.
+    zero = m(""", A B C D
+    X 0 0 0 0
+    Y 0 0 0 0
+    Z 0 0 0 0
+    W 0 0 0 0
+    """)
+    r2 = solve(zero, left_draft=[[0], [1], [2, 3]],
+               right_draft=[[0, 1], [2], [3]])
+    assert r2["cost"] == 0
+    assert len(r2["groups_left"]) == 1 and len(r2["groups_right"]) == 1
+    assert_preserves(zero, r2)
+
+
+def test_draft_distance_counts_only_unlocked_moves():
+    # Lock {L0}; among unlocked glyphs one move (L1 vs L2 swapped blocks) is
+    # the minimum for the hinted partition; the locked glyph never counts.
+    mat = m(TIED_MATRIX)
+    res = solve(mat, left_locked=[[0]],
+                left_draft=[[0], [1, 2]],
+                right_draft=[[0, 1], [2, 3]])
+    locked = [g for g in res["groups_left"] if g["locked"]]
+    assert len(locked) == 1 and locked[0]["members"] == ["L0"]
+    assert res["draft_moves_left"] == 0
+    assert_preserves(mat, res)
+    assert_minimal(mat, res, left_locked=[[0]])
+
+
+def test_draft_with_different_group_count_counts_unpaired_blocks():
+    # 3 singleton draft groups vs a 2-group optimum: one block can pair with
+    # one singleton, the remaining glyphs are unpaired and count as moved.
+    mat = m(TIED_MATRIX)
+    res = solve(mat, left_draft=[[0], [1], [2]],
+                right_draft=[[0, 1], [2, 3]])
+    assert res["cost"] == solve(mat)["cost"]
+    assert res["draft_moves_left"] >= 1
+
+
+def test_malformed_draft_rejected():
+    mat = m(TIED_MATRIX)
+    bad_drafts = [
+        "not-a-list",
+        [],
+        [[]],                                   # empty block
+        [[0, 1]],                               # not all glyphs covered
+        [[0, 1], [1, 2]],                       # overlapping glyph
+        [[0], [1], [2], [99]],                  # index out of range
+        [["x"]],                                # non-integer index
+    ]
+    for draft in bad_drafts:
+        with pytest.raises(SolverError):
+            solve(mat, left_draft=draft)
+    # More draft groups than the cap.
+    with pytest.raises(SolverError, match="组数上限"):
+        solve(mat, left_max_groups=2, left_draft=[[0], [1], [2]])
+    # Draft must keep every locked group intact.
+    with pytest.raises(SolverError, match="锁组"):
+        solve(mat, left_locked=[[0]], left_draft=[[0, 1], [2]])
+
+
+def test_no_draft_reproduces_original_selection():
+    # Bare call and explicit None drafts must follow the original rule order.
+    mat = m(TIED_MATRIX)
+    bare = solve(mat)
+    explicit = solve(mat, left_draft=None, right_draft=None)
+    assert bare["groups_left"] == explicit["groups_left"]
+    assert bare["groups_right"] == explicit["groups_right"]
+    assert bare["cost"] == explicit["cost"]
+    assert bare["draft_used"] is False
+    assert bare["draft_moves_total"] == 0
+    assert_minimal(mat, bare)
+
+
+def test_draft_on_full_size_matrix_stays_seconds_level():
+    left = [f"L{i}" for i in range(8)]
+    right = [f"R{i}" for i in range(8)]
+    rows = [", " + " ".join(right)]
+    for i, l in enumerate(left):
+        rows.append(l + " " + " ".join(str((i * 3 + j * 5) % 7 - 3) for j in range(8)))
+    mat = m("\n".join(rows))
+    import time
+    t0 = time.perf_counter()
+    res = solve(mat, left_draft=[[0, 1, 2], [3, 4, 5], [6, 7]],
+                right_draft=[[0, 1], [2, 3, 4], [5, 6, 7]])
+    elapsed = time.perf_counter() - t0
+    assert_preserves(mat, res)
+    assert_minimal(mat, res)
+    assert elapsed < 10.0

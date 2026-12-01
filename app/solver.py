@@ -20,13 +20,23 @@ that a non-zero group rule can be overridden inside one group pair.
 Locked groups: the members of a locked group are fixed and the solver may
 neither add nor remove glyphs.  Every glyph belongs to exactly one group.
 
+Draft groupings (soft hints): besides locked groups, the caller may propose a
+full draft grouping per side.  A draft never constrains feasibility or the
+first two objectives; it only breaks ties.  Among solutions with the same
+total count and the same total number of groups, the solver picks the one
+requiring the fewest *unlocked* glyphs to change groups versus the drafts.
+Group numbers are irrelevant: solution groups and draft groups on the same
+side may be re-paired one-to-one, so a pure renumbering costs zero moves.
+
 A feasible solution always exists (each glyph on its own, everything covered
 by exceptions), so "no solution" only happens when the requested locked-group
-constraints themselves conflict.
+constraints themselves conflict (or a draft is malformed / disagrees with a
+lock).
 """
 
 from __future__ import annotations
 
+import itertools
 from typing import Optional
 
 
@@ -157,6 +167,92 @@ def _validate_config(n: int, max_groups: Optional[int],
     return max_groups, locked_sets, free
 
 
+def _validate_draft(n: int, max_groups: int,
+                    locked_sets: list[frozenset[int]], draft: Optional[list]) \
+        -> Optional[tuple[frozenset[int], ...]]:
+    """Validate a *draft* grouping (a soft hint, never a hard constraint).
+
+    The draft partitions every glyph into at most ``max_groups`` blocks.
+    Locked groups must appear verbatim (same members); unlocked glyphs are
+    free hints only and may be moved by the solver.  Group numbers carry no
+    meaning and may be re-paired one-to-one when measuring hint distance.
+    """
+    if draft is None:
+        return None
+    if not isinstance(draft, list) or not draft:
+        raise SolverError("草案分组必须是至少包含一个组的列表。")
+    if len(draft) > max_groups:
+        raise SolverError(
+            f"草案有 {len(draft)} 个组，但组数上限只有 {max_groups}。"
+        )
+    blocks: list[frozenset[int]] = []
+    seen: set[int] = set()
+    for members in draft:
+        if not isinstance(members, list) or not members:
+            raise SolverError("草案中的每个组必须是至少包含一个字形下标的非空列表。")
+        block = frozenset(members)
+        if any(isinstance(i, bool) or not isinstance(i, int) or not (0 <= i < n)
+               for i in block):
+            raise SolverError("草案分组包含越界或非整数的字形下标。")
+        overlap = block & seen
+        if overlap:
+            raise SolverError(
+                f"草案中字形下标 {sorted(overlap)} 被分进了多个组，同侧每个字形只能归一个组。"
+            )
+        seen |= block
+        blocks.append(block)
+    if seen != set(range(n)):
+        missing = sorted(set(range(n)) - seen)
+        raise SolverError(f"草案未覆盖全部字形，缺少下标 {missing}。")
+    # Locked groups are hard constraints: the draft has to keep them as blocks.
+    for locked in locked_sets:
+        if locked not in blocks:
+            raise SolverError("草案与锁组冲突：每个锁定组的成员必须原样保留在同一个草案组中。")
+    return tuple(blocks)
+
+
+# ---------------------------------------------------------------------------
+# Draft distance (third tie-break)
+# ---------------------------------------------------------------------------
+
+def _draft_moves(solution: tuple[frozenset[int], ...],
+                 draft: Optional[tuple[frozenset[int], ...]],
+                 locked_sets: list[frozenset[int]]) -> int:
+    """Minimum number of *unlocked* glyphs that would have to change groups.
+
+    Group numbers on the same side carry no meaning: solution groups and
+    draft groups may be re-paired one-to-one, and a pure renumbering costs
+    zero.  Members of locked groups never move and are excluded from the
+    count.  When the two sides use different group counts, every glyph in an
+    unpaired block counts as moved.
+    """
+    if draft is None:
+        return 0
+    locked = set(locked_sets)
+    # Strip locked members: they cannot move and never contribute.
+    sol_free = tuple(p - frozenset().union(*locked) for p in solution)
+    draft_free = tuple(p - frozenset().union(*locked) for p in draft)
+    ns, nd = len(sol_free), len(draft_free)
+    # inter[a][b] = number of unlocked glyphs shared by solution block a and
+    # draft block b; maximizing shared glyphs minimizes moves.
+    inter = [[len(sol_free[a] & draft_free[b]) for b in range(nd)]
+             for a in range(ns)]
+    total_free = sum(len(p) for p in sol_free)
+    if ns <= nd:
+        # Pair every solution block with a distinct draft block.
+        best_shared = 0
+        for perm in itertools.permutations(range(nd), ns):
+            shared = sum(inter[a][b] for a, b in enumerate(perm))
+            best_shared = max(best_shared, shared)
+    else:
+        # Pair every draft block with a distinct solution block.
+        best_shared = 0
+        for perm in itertools.permutations(range(ns), nd):
+            shared = sum(inter[a][b] for b, a in enumerate(perm))
+            best_shared = max(best_shared, shared)
+    return total_free - best_shared
+
+
 # ---------------------------------------------------------------------------
 # Block (group-pair) cost
 # ---------------------------------------------------------------------------
@@ -196,8 +292,23 @@ def solve(matrix: dict,
           left_max_groups: Optional[int] = None,
           right_max_groups: Optional[int] = None,
           left_locked: Optional[list[list[int]]] = None,
-          right_locked: Optional[list[list[int]]] = None) -> dict:
-    """Find the minimum-cost grouping; see module docstring."""
+          right_locked: Optional[list[list[int]]] = None,
+          left_draft: Optional[list[list[int]]] = None,
+          right_draft: Optional[list[list[int]]] = None) -> dict:
+    """Find the minimum-cost grouping; see module docstring.
+
+    Selection order across feasible groupings:
+
+    1. fewest non-zero inter-group rules + pair exceptions (the total count);
+    2. then fewest groups on both sides combined;
+    3. then, if draft groupings are supplied, fewest unlocked glyphs that
+       have to change groups versus the drafts (solution groups and draft
+       groups may be re-paired one-to-one, so a pure renumbering costs 0);
+    4. finally a deterministic mask-based order so output stays stable.
+
+    With no drafts (e.g. a bare ``/api/solve`` call) only rules 1, 2 and 4
+    apply, which reproduces the original selection exactly.
+    """
     left_names: list[str] = matrix["left"]
     right_names: list[str] = matrix["right"]
     values: list[list[int]] = matrix["values"]
@@ -213,6 +324,8 @@ def solve(matrix: dict,
         right_max_groups = MAX_GROUPS_CAP
     lmax, llocked, lfree = _validate_config(nl, left_max_groups, left_locked)
     rmax, rlocked, rfree = _validate_config(nr, right_max_groups, right_locked)
+    ldraft = _validate_draft(nl, lmax, llocked, left_draft)
+    rdraft = _validate_draft(nr, rmax, rlocked, right_draft)
 
     # Precompute block info for every (left-mask, right-mask) pair.
     block: dict[int, dict[int, dict]] = {}
@@ -236,11 +349,20 @@ def solve(matrix: dict,
                       if rfree else [()])
     ]
 
+    # Draft distance depends only on the one-sided partition, so compute it
+    # once per candidate instead of inside the Cartesian product (a 3-group
+    # draft match itself costs a handful of permutations; doing it per pair
+    # would make 8x8 solves take tens of seconds).
+    l_moves_map = {p: _draft_moves(p, ldraft, llocked) for p in left_candidates}
+    r_moves_map = {p: _draft_moves(p, rdraft, rlocked) for p in right_candidates}
+
     best: Optional[dict] = None
     for lparts in left_candidates:
         l_masks = [sum(1 << i for i in p) for p in lparts]
+        l_moves = l_moves_map[lparts]
         for rparts in right_candidates:
             r_masks = [sum(1 << j for j in p) for p in rparts]
+            r_moves = r_moves_map[rparts]
             total = 0
             details: list[tuple[int, int, dict]] = []
             for a, lm in enumerate(l_masks):
@@ -249,9 +371,11 @@ def solve(matrix: dict,
                     info = bmap[rm]
                     total += info["cost"]
                     details.append((a, b, info))
-            # Tie-break: fewer groups, then lexicographic mask order for
-            # deterministic output.
-            key = (total, len(l_masks) + len(r_masks),
+            # Tie-break order: total count, then total group count, then
+            # unlocked glyphs moved versus the drafts, then deterministic
+            # mask ordering.  Without drafts the moves component is always 0
+            # and the original selection is reproduced unchanged.
+            key = (total, len(l_masks) + len(r_masks), l_moves + r_moves,
                    tuple(sorted(l_masks)), tuple(sorted(r_masks)))
             if best is None or key < best["key"]:
                 best = {
@@ -259,10 +383,17 @@ def solve(matrix: dict,
                     "lparts": lparts,
                     "rparts": rparts,
                     "details": details,
+                    "l_moves": l_moves,
+                    "r_moves": r_moves,
                 }
 
     assert best is not None  # candidates are never empty
-    return _reconstruct(best, left_names, right_names, values, llocked, rlocked)
+    result = _reconstruct(best, left_names, right_names, values, llocked, rlocked)
+    result["draft_used"] = ldraft is not None or rdraft is not None
+    result["draft_moves_left"] = best["l_moves"]
+    result["draft_moves_right"] = best["r_moves"]
+    result["draft_moves_total"] = best["l_moves"] + best["r_moves"]
+    return result
 
 
 def _reconstruct(best: dict, left_names, right_names, values,

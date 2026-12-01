@@ -100,7 +100,7 @@
       </div>
       <div class="row">
         <button class="primary" id="solveBtn">求最优精简方案</button>
-        <span class="muted">锁住的组不能增减成员；同侧每个字形只归一个组。未锁定组的归属仅为初始提示，求解器可重新优化。</span>
+        <span class="muted">锁住的组不能增减成员；同侧每个字形只归一个组。未锁定组的归属是分组草案：不影响精简度，仅在多个方案同样精简（条数、组数都相同）时，优先选择换组字形最少的方案；单纯换组号不计。</span>
       </div>
     </div>
   </section>
@@ -126,6 +126,7 @@
         <span class="pill">非零组间规则 <b id="ruleCount">0</b> 条</span>
         <span class="pill">字偶例外 <b id="exceptionCount">0</b> 条</span>
         <span class="pill">总条数（目标最小化）<b id="totalCount">0</b></span>
+        <span class="pill hidden" id="draftPill">草案换组字形（仅并列时比较）<b id="draftMoves">0</b> 个</span>
       </div>
       <div class="two-col">
         <div>
@@ -333,6 +334,13 @@ function renderResult() {
   $("ruleCount").textContent = r.rule_count;
   $("exceptionCount").textContent = r.exception_count;
   $("totalCount").textContent = r.cost;
+  const draftPill = $("draftPill");
+  if (r.draft_used) {
+    $("draftMoves").textContent = r.draft_moves_total;
+    draftPill.classList.remove("hidden");
+  } else {
+    draftPill.classList.add("hidden");
+  }
 
   const groupHtml = (groups) => groups.map((g) =>
     `<li><b>${esc(g.id)}</b>：${g.members.map(esc).join(", ")}${g.locked ? '<span class="lock-badge">已锁定</span>' : ""}</li>`
@@ -363,6 +371,20 @@ function buildLockedPayload(side) {
     out.push(names.map((n, i) => i).filter((i) => state.assign[side][names[i]] === g));
   }
   return out;
+}
+
+// Full per-side grouping as a *draft* (soft hint): every glyph appears in
+// exactly one block, including locked ones.  Locked blocks are additionally
+// sent in the locked payload; the backend checks the draft keeps them intact.
+// Group numbers are only local labels: the solver may re-pair groups.
+function buildDraftPayload(side) {
+  const names = side === "left" ? state.matrix.left : state.matrix.right;
+  const groups = {};
+  names.forEach((n, i) => {
+    const g = state.assign[side][n];
+    (groups[g] ||= []).push(i);
+  });
+  return Object.keys(groups).sort((a, b) => a - b).map((g) => groups[g]);
 }
 
 $("sampleBtn").addEventListener("click", () => { $("input").value = SAMPLE; });
@@ -397,6 +419,8 @@ $("solveBtn").addEventListener("click", async () => {
       right_max_groups: state.maxGroups.right,
       left_locked: buildLockedPayload("left"),
       right_locked: buildLockedPayload("right"),
+      left_draft: buildDraftPayload("left"),
+      right_draft: buildDraftPayload("right"),
     }),
   });
   const data = await resp.json();

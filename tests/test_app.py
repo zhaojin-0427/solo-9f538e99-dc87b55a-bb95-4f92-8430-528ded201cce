@@ -78,3 +78,55 @@ def test_solve_with_locked_groups(client):
     assert resp.status_code == 200 and data["ok"]
     locked = [g for g in data["result"]["groups_left"] if g["locked"]]
     assert len(locked) == 1 and locked[0]["members"] == ["A"]
+
+
+TIED = """, R0 R1 R2 R3
+L0 -2 2 0 2
+L1 -1 0 0 0
+L2 0 0 2 2
+"""
+
+
+def test_solve_without_draft_keeps_original_rule(client):
+    # No draft fields at all: original selection + draft bookkeeping flags.
+    resp = client.post("/api/solve", json={"text": TIED})
+    data = resp.get_json()
+    assert resp.status_code == 200 and data["ok"]
+    result = data["result"]
+    assert result["draft_used"] is False
+    assert result["draft_moves_total"] == 0
+    # Explicit nulls must behave identically.
+    resp2 = client.post("/api/solve", json={
+        "text": TIED, "left_draft": None, "right_draft": None,
+    })
+    r2 = resp2.get_json()["result"]
+    assert r2["groups_left"] == result["groups_left"]
+    assert r2["groups_right"] == result["groups_right"]
+
+
+def test_solve_with_draft_steers_grouping(client):
+    # The page sends full per-side drafts (every glyph covered, locks intact).
+    payload = {
+        "text": TIED,
+        "left_draft": [[0, 1], [2]],
+        "right_draft": [[0, 1], [2, 3]],
+    }
+    resp = client.post("/api/solve", json=payload)
+    data = resp.get_json()
+    assert resp.status_code == 200 and data["ok"]
+    result = data["result"]
+    assert result["draft_used"] is True
+    assert result["draft_moves_total"] == 0
+    left_members = {tuple(g["members"]) for g in result["groups_left"]}
+    right_members = {tuple(g["members"]) for g in result["groups_right"]}
+    assert {("L0", "L1"), ("L2",)} == left_members
+    assert {("R0", "R1"), ("R2", "R3")} == right_members
+
+
+def test_solve_bad_draft_returns_400(client):
+    resp = client.post("/api/solve", json={
+        "text": TIED,
+        "left_draft": [[0, 1]],  # glyph L2 missing
+    })
+    assert resp.status_code == 400
+    assert not resp.get_json()["ok"]

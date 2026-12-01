@@ -42,6 +42,10 @@ def api_solve():
             right_max_groups=payload.get("right_max_groups"),
             left_locked=payload.get("left_locked") or [],
             right_locked=payload.get("right_locked") or [],
+            # Soft hints: unlocked glyph group assignments.  When the
+            # payload omits them the original (draft-free) rule applies.
+            left_draft=payload.get("left_draft"),
+            right_draft=payload.get("right_draft"),
         )
     except SolverError as exc:
         # No feasible solution / bad input: the frontend clears any old plan.
