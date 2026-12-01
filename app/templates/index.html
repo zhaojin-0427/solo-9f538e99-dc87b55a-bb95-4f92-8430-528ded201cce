@@ -1,0 +1,419 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>字距表精简器</title>
+<style>
+  :root {
+    --bg: #f6f5f2; --panel: #fff; --ink: #1f2328; --muted: #6b7280;
+    --line: #d8d4cc; --accent: #2563eb; --amber: #b45309; --green: #15803d;
+    --red: #b91c1c; --red-bg: #fef2f2; --blue-bg: #eff6ff; --amber-bg: #fffbeb;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 14px/1.6 -apple-system, "Segoe UI", "PingFang SC",
+    "Microsoft YaHei", sans-serif; color: var(--ink); background: var(--bg); }
+  header { padding: 18px 28px; background: #1f2937; color: #fff; }
+  header h1 { margin: 0; font-size: 19px; }
+  header p { margin: 4px 0 0; color: #c7cdd6; font-size: 13px; }
+  main { max-width: 1180px; margin: 0 auto; padding: 22px; display: grid;
+    grid-template-columns: 430px 1fr; gap: 20px; }
+  @media (max-width: 980px) { main { grid-template-columns: 1fr; } }
+  .panel { background: var(--panel); border: 1px solid var(--line);
+    border-radius: 10px; padding: 16px 18px; }
+  .panel h2 { font-size: 15px; margin: 0 0 10px; }
+  textarea { width: 100%; height: 210px; font: 12px/1.5 ui-monospace, Menlo,
+    Consolas, monospace; padding: 10px; border: 1px solid var(--line);
+    border-radius: 8px; resize: vertical; }
+  button { font: inherit; padding: 7px 16px; border-radius: 8px;
+    border: 1px solid var(--line); background: #fff; cursor: pointer; }
+  button.primary { background: var(--accent); border-color: var(--accent);
+    color: #fff; }
+  button:disabled { opacity: .45; cursor: not-allowed; }
+  .row { display: flex; gap: 10px; align-items: center; margin-top: 10px; flex-wrap: wrap; }
+  .muted { color: var(--muted); font-size: 12px; }
+  .error { background: var(--red-bg); border: 1px solid #fecaca; color: var(--red);
+    padding: 10px 14px; border-radius: 8px; margin-bottom: 14px; white-space: pre-wrap; }
+  .side-controls { border: 1px solid var(--line); border-radius: 8px;
+    padding: 10px 12px; margin-top: 10px; }
+  .side-controls h3 { margin: 0 0 8px; font-size: 13px; }
+  .glyph-line { display: flex; align-items: center; gap: 8px; margin: 4px 0;
+    font-family: ui-monospace, Menla, monospace; }
+  .glyph-line .gname { width: 74px; overflow: hidden; text-overflow: ellipsis; }
+  select { padding: 3px 6px; border-radius: 6px; border: 1px solid var(--line); }
+  .lockbox { display: inline-flex; align-items: center; gap: 3px; font-size: 12px;
+    color: var(--muted); margin-left: 6px; }
+  table { border-collapse: collapse; width: 100%; }
+  th, td { border: 1px solid var(--line); padding: 5px 8px; text-align: center;
+    font-size: 13px; }
+  th { background: #f3f1ec; font-weight: 600; }
+  td.glabel, th.glabel { text-align: left; font-family: ui-monospace, Menlo, monospace;
+    background: #faf9f6; white-space: nowrap; }
+  .grp-tag { display: inline-block; font-size: 11px; color: var(--muted);
+    margin-left: 6px; }
+  td.cell { cursor: pointer; font-family: ui-monospace, Menlo, monospace;
+    min-width: 52px; }
+  td.cell.rule { background: var(--blue-bg); }
+  td.cell.exception { background: var(--amber-bg); font-weight: 700; }
+  td.cell.default { color: var(--muted); }
+  td.cell.selected { outline: 2px solid var(--accent); outline-offset: -2px; }
+  .legend { display: flex; gap: 14px; flex-wrap: wrap; font-size: 12px;
+    margin: 8px 0; color: var(--muted); }
+  .swatch { display: inline-block; width: 12px; height: 12px; border-radius: 3px;
+    vertical-align: -1px; margin-right: 4px; border: 1px solid var(--line); }
+  #detail { border: 1px dashed var(--line); border-radius: 8px; padding: 10px 14px;
+    min-height: 44px; font-size: 13px; background: #fafaf8; }
+  .counts { display: flex; gap: 12px; flex-wrap: wrap; margin: 10px 0; }
+  .pill { background: #f3f1ec; border-radius: 999px; padding: 4px 12px; font-size: 12px; }
+  .pill b { font-size: 14px; }
+  ul.groups { margin: 6px 0 0; padding-left: 18px; }
+  ul.groups li { margin: 3px 0; }
+  .lock-badge { font-size: 11px; background: #ede9fe; color: #6d28d9;
+    border-radius: 4px; padding: 0 6px; margin-left: 6px; }
+  .two-col { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+  @media (max-width: 700px) { .two-col { grid-template-columns: 1fr; } }
+  .hidden { display: none; }
+</style>
+</head>
+<body>
+<header>
+  <h1>字距表精简器</h1>
+  <p>粘贴整数 kerning 矩阵 → 分组（每侧最多 3 组、可锁组）→ 保留全部原字距，最小化「非零组间规则 + 字偶例外」条数；点格查看生效值与来源。</p>
+</header>
+<main>
+  <section>
+    <div class="panel">
+      <h2>1. 输入字距矩阵</h2>
+      <textarea id="input" spellcheck="false"></textarea>
+      <div class="row">
+        <button class="primary" id="parseBtn">解析矩阵</button>
+        <button id="sampleBtn">填入示例</button>
+        <span class="muted">首行为右侧字形名，每行：左侧字形名 + 整数值；每侧 ≤ 8 个字形。</span>
+      </div>
+    </div>
+
+    <div class="panel hidden" id="configPanel" style="margin-top:16px">
+      <h2>2. 分组约束</h2>
+      <div class="two-col">
+        <div class="side-controls" id="leftControls"><h3>左侧分组</h3></div>
+        <div class="side-controls" id="rightControls"><h3>右侧分组</h3></div>
+      </div>
+      <div class="row">
+        <button class="primary" id="solveBtn">求最优精简方案</button>
+        <span class="muted">锁住的组不能增减成员；同侧每个字形只归一个组。未锁定组的归属仅为初始提示，求解器可重新优化。</span>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <div id="errorBox" class="error hidden"></div>
+    <div class="panel hidden" id="matrixPanel">
+      <h2 id="gridTitle">字距矩阵</h2>
+      <div class="legend hidden" id="legend">
+        <span><span class="swatch" style="background:var(--blue-bg)"></span>组间规则值</span>
+        <span><span class="swatch" style="background:var(--amber-bg)"></span>字偶例外（含 0 覆盖）</span>
+        <span><span class="swatch" style="background:#fff"></span>无规则取默认 0</span>
+      </div>
+      <div style="overflow-x:auto"><table id="grid"></table></div>
+      <div class="row" id="detailRow">
+        <div id="detail">点击任意单元格查看生效值与来源。</div>
+      </div>
+    </div>
+
+    <div class="panel hidden" id="resultPanel" style="margin-top:16px">
+      <h2>3. 精简方案</h2>
+      <div class="counts">
+        <span class="pill">非零组间规则 <b id="ruleCount">0</b> 条</span>
+        <span class="pill">字偶例外 <b id="exceptionCount">0</b> 条</span>
+        <span class="pill">总条数（目标最小化）<b id="totalCount">0</b></span>
+      </div>
+      <div class="two-col">
+        <div>
+          <h3 style="font-size:13px;margin:8px 0 4px">左侧组</h3>
+          <ul class="groups" id="groupsLeft"></ul>
+        </div>
+        <div>
+          <h3 style="font-size:13px;margin:8px 0 4px">右侧组</h3>
+          <ul class="groups" id="groupsRight"></ul>
+        </div>
+      </div>
+      <h3 style="font-size:13px;margin:14px 0 4px">非零组间规则（未列出的组对默认 0）</h3>
+      <table id="rulesTable"><thead><tr><th>左组</th><th>右组</th><th>字距值</th></tr></thead><tbody></tbody></table>
+      <h3 style="font-size:13px;margin:14px 0 4px">字偶例外（优先于组间规则，可为 0）</h3>
+      <table id="exTable"><thead><tr><th>左字形</th><th>右字形</th><th>字距值</th></tr></thead><tbody></tbody></table>
+    </div>
+  </section>
+</main>
+
+<script>
+const SAMPLE = `,      A     V     W     O
+A      0   -80   -70     0
+V    -90     0     0     0
+W    -75     0     0     0
+O      0     0     0     0`;
+
+const state = {
+  matrix: null,
+  // assignment[side][glyph] = 0-based group index; locked[side][groupIdx] = bool
+  assign: { left: {}, right: {} },
+  locked: { left: {}, right: {} },
+  maxGroups: { left: 3, right: 3 },
+  result: null,
+};
+
+const $ = (id) => document.getElementById(id);
+
+function esc(s) {
+  return String(s).replace(/[&<>"']/g, (ch) =>
+    ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]));
+}
+// Glyph names are whitespace-delimited tokens, so this separator can never collide.
+const KEY_SEP = "\u0001";
+const cellKey = (l, r) => `${l}${KEY_SEP}${r}`;
+
+function showError(msg) {
+  state.result = null;
+  $("resultPanel").classList.add("hidden");
+  $("legend").classList.add("hidden");
+  const box = $("errorBox");
+  box.textContent = msg;
+  box.classList.remove("hidden");
+}
+function clearError() { $("errorBox").classList.add("hidden"); }
+
+function resetConfig() {
+  for (const side of ["left", "right"]) {
+    const names = side === "left" ? state.matrix.left : state.matrix.right;
+    state.maxGroups[side] = 3;
+    state.locked[side] = {};
+    state.assign[side] = {};
+    names.forEach((n, i) => { state.assign[side][n] = 0; });
+  }
+}
+
+function renderControls() {
+  for (const side of ["left", "right"]) {
+    const box = $(side === "left" ? "leftControls" : "rightControls");
+    const names = side === "left" ? state.matrix.left : state.matrix.right;
+    const max = state.maxGroups[side];
+    const usedGroups = new Set(names.map((n) => state.assign[side][n]));
+    const lockedCount = Object.values(state.locked[side]).filter(Boolean).length;
+    let html = `<div class="row" style="margin-top:0">
+      <label>组数上限
+        <select data-max="${side}">
+          ${[1, 2, 3].map((k) =>
+            `<option value="${k}" ${k === max ? "selected" : ""} ${k < lockedCount ? "disabled" : ""}>${k}</option>`
+          ).join("")}
+        </select>
+      </label>${lockedCount ? `<span class="muted">已锁 ${lockedCount} 组，上限不能低于该值</span>` : ""}</div>`;
+    // lock checkboxes per existing group slot
+    html += `<div style="margin:6px 0">`;
+    for (let g = 0; g < max; g++) {
+      const nonEmpty = usedGroups.has(g);
+      const isLocked = !!state.locked[side][g];
+      html += `<label class="lockbox"><input type="checkbox" data-lock="${side}"
+        data-group="${g}" ${isLocked ? "checked" : ""} ${nonEmpty ? "" : "disabled"}>
+        锁定第 ${g + 1} 组</label>`;
+    }
+    html += `</div>`;
+    for (const name of names) {
+      const cur = state.assign[side][name];
+      const curLocked = !!state.locked[side][cur];
+      let opts = "";
+      for (let g = 0; g < max; g++) {
+        // free glyphs may only enter unlocked groups
+        if (!curLocked && state.locked[side][g]) continue;
+        opts += `<option value="${g}" ${g === cur ? "selected" : ""}>第 ${g + 1} 组</option>`;
+      }
+      html += `<div class="glyph-line"><span class="gname" title="${esc(name)}">${esc(name)}</span>
+        <select data-assign="${side}" data-glyph="${esc(name)}" ${curLocked ? "disabled" : ""}>${opts}</select>
+        ${curLocked ? '<span class="lock-badge">已锁定</span>' : ""}</div>`;
+    }
+    box.innerHTML = html;
+  }
+
+  document.querySelectorAll("select[data-max]").forEach((el) =>
+    el.addEventListener("change", (e) => {
+      const side = e.target.dataset.max;
+      const newMax = parseInt(e.target.value, 10);
+      state.maxGroups[side] = newMax;
+      // shrink: move glyphs out of removed slots into the first unlocked slot
+      const names = side === "left" ? state.matrix.left : state.matrix.right;
+      for (const n of names) {
+        if (state.assign[side][n] >= newMax) {
+          let target = 0;
+          while (target < newMax && state.locked[side][target]) target++;
+          state.assign[side][n] = target < newMax ? target : 0;
+        }
+      }
+      Object.keys(state.locked[side]).forEach((g) => {
+        if (parseInt(g, 10) >= newMax) delete state.locked[side][g];
+      });
+      clearResult();
+      renderControls();
+    }));
+
+  document.querySelectorAll("input[data-lock]").forEach((el) =>
+    el.addEventListener("change", (e) => {
+      const side = e.target.dataset.lock;
+      const g = parseInt(e.target.dataset.group, 10);
+      state.locked[side][g] = e.target.checked;
+      clearResult();
+      renderControls();
+    }));
+
+  document.querySelectorAll("select[data-assign]").forEach((el) =>
+    el.addEventListener("change", (e) => {
+      const side = e.target.dataset.assign;
+      state.assign[side][e.target.dataset.glyph] = parseInt(e.target.value, 10);
+      clearResult();
+      renderControls();
+    }));
+}
+
+function clearResult() {
+  state.result = null;
+  $("resultPanel").classList.add("hidden");
+  $("legend").classList.add("hidden");
+  $("detail").textContent = "点击任意单元格查看生效值与来源。";
+  renderGrid();
+}
+
+function renderGrid() {
+  const m = state.matrix;
+  const cellMap = {};
+  if (state.result) {
+    for (const c of state.result.cells) cellMap[cellKey(c.left, c.right)] = c;
+  }
+  let html = "<thead><tr><th class='glabel'></th>";
+  for (const r of m.right) {
+    const tag = state.result ? `<span class="grp-tag">${esc(state.result.glyph_group_right[r])}</span>` : "";
+    html += `<th class="glabel">${esc(r)}${tag}</th>`;
+  }
+  html += "</tr></thead><tbody>";
+  for (const l of m.left) {
+    const tag = state.result ? `<span class="grp-tag">${esc(state.result.glyph_group_left[l])}</span>` : "";
+    html += `<tr><th class="glabel">${esc(l)}${tag}</th>`;
+    for (const r of m.right) {
+      const key = cellKey(l, r);
+      const c = cellMap[key];
+      if (c) {
+        html += `<td class="cell ${esc(c.source)}" data-key="${esc(key)}">${c.effective}</td>`;
+      } else {
+        const idxL = m.left.indexOf(l), idxR = m.right.indexOf(r);
+        html += `<td class="cell" data-key="${esc(key)}">${m.values[idxL][idxR]}</td>`;
+      }
+    }
+    html += "</tr>";
+  }
+  html += "</tbody>";
+  $("grid").innerHTML = html;
+
+  document.querySelectorAll("td.cell").forEach((td) =>
+    td.addEventListener("click", () => {
+      document.querySelectorAll("td.cell.selected").forEach((x) => x.classList.remove("selected"));
+      td.classList.add("selected");
+      const [l, r] = td.dataset.key.split(KEY_SEP);
+      const c = cellMap[td.dataset.key];
+      if (!c) {
+        const idxL = m.left.indexOf(l), idxR = m.right.indexOf(r);
+        $("detail").innerHTML = `字形对 <b>${esc(l)} , ${esc(r)}</b>：原始值 <b>${m.values[idxL][idxR]}</b>。<br>尚未求解，点击「求最优精简方案」后可查看生效值与来源。`;
+        return;
+      }
+      const sourceName = { rule: "组间规则", exception: "字偶例外", default: "默认值（无规则）" }[c.source];
+      $("detail").innerHTML =
+        `字形对 <b>${esc(l)} (${esc(c.left_group)}) × ${esc(r)} (${esc(c.right_group)})</b><br>` +
+        `原始字距：<b>${c.original}</b> ｜ 生效值：<b>${c.effective}</b><br>` +
+        `来源：${sourceName} — ${esc(c.source_detail)}`;
+    }));
+}
+
+function renderResult() {
+  const r = state.result;
+  $("ruleCount").textContent = r.rule_count;
+  $("exceptionCount").textContent = r.exception_count;
+  $("totalCount").textContent = r.cost;
+
+  const groupHtml = (groups) => groups.map((g) =>
+    `<li><b>${esc(g.id)}</b>：${g.members.map(esc).join(", ")}${g.locked ? '<span class="lock-badge">已锁定</span>' : ""}</li>`
+  ).join("");
+  $("groupsLeft").innerHTML = groupHtml(r.groups_left);
+  $("groupsRight").innerHTML = groupHtml(r.groups_right);
+
+  const rb = $("rulesTable").querySelector("tbody");
+  rb.innerHTML = r.rules.length
+    ? r.rules.map((x) => `<tr><td>${esc(x.left_group)}</td><td>${esc(x.right_group)}</td><td>${x.value}</td></tr>`).join("")
+    : `<tr><td colspan="3" class="muted">无（所有组对都取默认 0 或由例外覆盖）</td></tr>`;
+
+  const eb = $("exTable").querySelector("tbody");
+  eb.innerHTML = r.exceptions.length
+    ? r.exceptions.map((x) => `<tr><td>${esc(x.left)}</td><td>${esc(x.right)}</td><td>${x.value}</td></tr>`).join("")
+    : `<tr><td colspan="3" class="muted">无</td></tr>`;
+
+  $("resultPanel").classList.remove("hidden");
+  $("legend").classList.remove("hidden");
+}
+
+function buildLockedPayload(side) {
+  const names = side === "left" ? state.matrix.left : state.matrix.right;
+  const out = [];
+  for (const [gStr, isLocked] of Object.entries(state.locked[side])) {
+    if (!isLocked) continue;
+    const g = parseInt(gStr, 10);
+    out.push(names.map((n, i) => i).filter((i) => state.assign[side][names[i]] === g));
+  }
+  return out;
+}
+
+$("sampleBtn").addEventListener("click", () => { $("input").value = SAMPLE; });
+$("input").addEventListener("input", clearError);
+
+$("parseBtn").addEventListener("click", async () => {
+  clearError();
+  const resp = await fetch("/api/parse", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ text: $("input").value }),
+  });
+  const data = await resp.json();
+  if (!data.ok) { showError(data.error); return; }
+  state.matrix = data.matrix;
+  resetConfig();
+  $("configPanel").classList.remove("hidden");
+  $("matrixPanel").classList.remove("hidden");
+  $("resultPanel").classList.add("hidden");
+  $("legend").classList.add("hidden");
+  state.result = null;
+  renderControls();
+  renderGrid();
+});
+
+$("solveBtn").addEventListener("click", async () => {
+  clearError();
+  const resp = await fetch("/api/solve", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      text: $("input").value,
+      left_max_groups: state.maxGroups.left,
+      right_max_groups: state.maxGroups.right,
+      left_locked: buildLockedPayload("left"),
+      right_locked: buildLockedPayload("right"),
+    }),
+  });
+  const data = await resp.json();
+  if (!data.ok) {
+    // 无解：说明原因并清空旧方案
+    showError("无法求解，已清空旧方案。原因：" + data.error);
+    $("detail").textContent = "点击任意单元格查看生效值与来源。";
+    renderGrid();
+    return;
+  }
+  state.matrix = data.matrix;
+  state.result = data.result;
+  renderGrid();
+  renderResult();
+});
+
+$("input").value = SAMPLE;
+</script>
+</body>
+</html>
